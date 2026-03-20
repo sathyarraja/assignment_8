@@ -1,0 +1,76 @@
+# =============================================================================
+# crontab — Assignment 8, Part C: Cron & Scheduling (Q19–Q24)
+# Install with:  crontab /path/to/crontab
+# View current:  crontab -l
+# Edit:          crontab -e
+# =============================================================================
+
+# ── Always set PATH and environment for cron ─────────────────────────────────
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:/opt/spark/bin
+MAILTO=""    # suppress email from cron itself; our scripts handle alerting
+HOME=/root
+ETL_HOME=/opt/etl
+
+# =============================================================================
+# Q19: DAILY INGESTION — 2:00 AM every day
+# =============================================================================
+# Runs daily_ingest.sh, logs to a date-stamped file, records heartbeat on success
+0 2 * * *   etl_user  /bin/bash ${ETL_HOME}/ingestion/daily_ingest.sh \
+              >> /var/log/de_platform/daily_ingest_$(date +\%Y\%m\%d).log 2>&1 \
+              && /bin/bash ${ETL_HOME}/monitoring/cron_monitor.sh heartbeat daily_ingestion
+
+# =============================================================================
+# Q20: HOURLY INCREMENTAL LOAD — every hour at :15
+# =============================================================================
+15 * * * *  etl_user  /bin/bash ${ETL_HOME}/ingestion/incremental_load.sh \
+              >> /var/log/de_platform/incremental_$(date +\%Y\%m\%d).log 2>&1 \
+              && /bin/bash ${ETL_HOME}/monitoring/cron_monitor.sh heartbeat hourly_incremental
+
+# =============================================================================
+# Q21: WEEKLY CLEANUP — every Sunday at midnight
+# =============================================================================
+0 0 * * 0   etl_user  /bin/bash ${ETL_HOME}/ingestion/weekly_cleanup.sh \
+              >> /var/log/de_platform/weekly_cleanup_$(date +\%Y\%m\%d).log 2>&1 \
+              && /bin/bash ${ETL_HOME}/monitoring/cron_monitor.sh heartbeat weekly_cleanup
+
+# =============================================================================
+# Q22: CONDITIONAL SCHEDULING — skip on holidays
+# The daily_ingest.sh itself checks the holiday file; this wrapper only fires
+# it if today is NOT in the holiday calendar.
+# =============================================================================
+# (The holiday check is embedded in daily_ingest.sh — see ingestion/daily_ingest.sh)
+# Alternative: use a wrapper that exits early on holidays:
+# 0 2 * * *   etl_user  /bin/bash -c 'if ! grep -qF "$(date +%Y-%m-%d)" \
+#               /opt/etl/config/holidays.txt 2>/dev/null; then \
+#               /bin/bash /opt/etl/ingestion/daily_ingest.sh; fi' \
+#               >> /var/log/de_platform/daily_ingest_$(date +\%Y\%m\%d).log 2>&1
+
+# =============================================================================
+# Q23: CRON MONITORING — check all jobs ran on time, every 30 minutes
+# =============================================================================
+*/30 * * * * etl_user  /bin/bash ${ETL_HOME}/monitoring/cron_monitor.sh check \
+              >> /var/log/de_platform/cron_monitor.log 2>&1
+
+# =============================================================================
+# Q24: LOG ROTATION — daily at 3:00 AM, keep 7 days, compress old logs
+# =============================================================================
+0 3 * * *   root  /bin/bash ${ETL_HOME}/monitoring/cron_monitor.sh rotate \
+              /var/log/de_platform 7 \
+              >> /var/log/de_platform/log_rotation.log 2>&1
+
+# =============================================================================
+# ADDITIONAL OPERATIONAL JOBS
+# =============================================================================
+
+# Database backup — 1:00 AM daily (before ingestion so we have a fresh backup)
+0 1 * * *   etl_user  /bin/bash ${ETL_HOME}/ingestion/backup.sh \
+              >> /var/log/de_platform/backup_$(date +\%Y\%m\%d).log 2>&1
+
+# Kill hanging processes — every 30 minutes
+*/30 * * * * root  /bin/bash ${ETL_HOME}/monitoring/process_manager.sh kill-old 2 \
+              >> /var/log/de_platform/kill_hanging.log 2>&1
+
+# Disk usage alert — every 15 minutes
+*/15 * * * * root  /bin/bash ${ETL_HOME}/utils/linux_fundamentals.sh q6 80 \
+              >> /var/log/de_platform/disk_monitor.log 2>&1
